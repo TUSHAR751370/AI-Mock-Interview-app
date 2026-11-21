@@ -1,0 +1,265 @@
+const Groq = require("groq-sdk");
+const Interview = require("../models/Interview.js");
+
+const groq = new Groq({
+  apiKey: process.env.GROQ_API_KEY || process.env.GROK_API_KEY,
+});
+
+const GROQ_MODELS = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3.8-27b",
+  "llama-3.3-70b-versatile",
+];
+
+async function callGroqWithFallback(messages, options = {}) {
+  let lastErr = null;
+  for (const model of GROQ_MODELS) {
+    try {
+      const completion = await groq.chat.completions.create({
+        model,
+        messages,
+        ...options,
+      });
+      if (completion?.choices?.[0]?.message?.content) {
+        return completion;
+      }
+    } catch (err) {
+      lastErr = err;
+      console.warn(`Groq model ${model} failed: ${err.message || err}. Trying next model...`);
+    }
+  }
+  throw lastErr || new Error("All Groq models failed");
+}
+
+const systemPrompt = (domain) =>
+  `
+You are a senior technical interviewer conducting a mock interview for a ${domain} developer role.
+Ask one clear, specific technical question at a time.
+After the candidate answers, provide feedback and the next question.
+
+Return ONLY the question, nothing else.
+`.trim();
+
+// ── Start Interview ───────────────────────────────────────
+const startInterview = async (req, res) => {
+  try {
+    const { domain = "General" } = req.body;
+    if (!domain) return res.status(400).json({ message: "Domain is required" });
+
+    let firstQuestion = `Can you introduce yourself and walk me through your experience with ${domain}?`;
+
+    try {
+      const completion = await callGroqWithFallback(
+        [
+          { role: "system", content: systemPrompt(domain) },
+          {
+            role: "user",
+            content: `Start the interview. Ask me the first ${domain} technical question. Only ask the question, no preamble.`,
+          },
+        ],
+        { temperature: 0.7 }
+      );
+
+      if (completion?.choices?.[0]?.message?.content) {
+        firstQuestion = completion.choices[0].message.content.trim();
+      }
+    } catch (aiErr) {
+      console.error("Groq AI Error in startInterview:", aiErr.message || aiErr);
+    }
+
+    const interview = await Interview.create({
+      userId: req.userId,
+      domain,
+      messages: [{ role: "ai", content: firstQuestion }],
+    });
+
+    res.status(201).json({
+      sessionId: interview._id,
+      question: firstQuestion,
+    });
+  } catch (err) {
+    console.error("startInterview error:", err);
+    res
+      .status(500)
+      .json({ message: "Failed to start interview", error: err.message });
+  }
+};
+
+// ── Submit Answer ─────────────────────────────────────────
+const submitAnswer = async (req, res) => {
+  try {
+    const {
+      sessionId,
+      answer,
+      domain = "General",
+      questionsAnswered = 0,
+    } = req.body;
+
+    if (!sessionId || !answer)
+      return res.status(400).json({ message: "Missing required fields" });
+
+    const interview = await Interview.findOne({
+      _id: sessionId,
+      userId: req.userId,
+    });
+    if (!interview)
+      return res.status(404).json({ message: "Session not found" });
+
+    // 1️⃣ Generate feedback on the answer
+    let feedback = "Good answer! Your response demonstrates understanding of the concept.";
+    try {
+      const feedbackResponse = await callGroqWithFallback(
+        [
+          {
+            role: "user",
+            content: `You are an expert ${domain} interview evaluator.
+Provide constructive feedback on this interview answer in 2-3 sentences.
+Focus on:
+- Clarity and structure of the response
+- Technical accuracy and depth
+- Communication skills
+- Areas for improvement
+
+Answer: "${answer}"
+
+Return ONLY the feedback, no additional text.`,
+          },
+        ],
+        { temperature: 0.7, max_tokens: 200 }
+      );
+      if (feedbackResponse?.choices?.[0]?.message?.content) {
+        feedback = feedbackResponse.choices[0].message.content.trim();
+      }
+    } catch (aiErr) {
+      console.error("Groq AI Error in feedback:", aiErr.message || aiErr);
+    }
+
+    const isComplete = questionsAnswered >= 2; // complete after 3 questions (0, 1, 2)
+
+    // 2️⃣ Save messages to DB
+    interview.messages.push({
+      role: "user",
+      content: answer,
+      timestamp: new Date(),
+    });
+    interview.messages.push({
+      role: "ai",
+      content: feedback,
+      timestamp: new Date(),
+    });
+    interview.questionsAnswered = questionsAnswered + 1;
+
+    // ── Complete path ──────────────────────────────────────
+    if (isComplete) {
+      let score = 75;
+      try {
+        const scoreResponse = await callGroqWithFallback(
+          [
+            {
+              role: "user",
+              content: `Rate this interview answer on a scale of 1-100 for a ${domain} position.
+Consider technical accuracy, communication, and problem-solving.
+Return ONLY a number between 10-100, nothing else.
+Answer: "${answer}"`,
+            },
+          ],
+          { temperature: 0.5, max_tokens: 10 }
+        );
+        const scoreRaw = scoreResponse?.choices?.[0]?.message?.content?.trim();
+        score = Math.max(10, Math.min(100, parseInt(scoreRaw) || 75));
+      } catch (aiErr) {
+        console.error("Groq AI Error in scoring:", aiErr.message || aiErr);
+      }
+
+      interview.score = score;
+      interview.isComplete = true;
+      interview.feedback = feedback;
+      interview.duration = Math.max(
+        1,
+        Math.round((Date.now() - interview.createdAt.getTime()) / 60000),
+      );
+
+      await interview.save();
+
+      return res.json({ feedback, score, isComplete: true });
+    }
+
+    // ── Continue path ──────────────────────────────────────
+    let nextQuestion = `Can you describe a practical challenge you faced when implementing a solution in ${domain}?`;
+    try {
+      const nextQuestionResponse = await callGroqWithFallback(
+        [
+          ...interview.messages.map((m) => ({
+            role: m.role === "ai" ? "assistant" : "user",
+            content: m.content,
+          })),
+          {
+            role: "user",
+            content: `The candidate just answered. Now ask the next technical question for a ${domain} developer role.
+Make it follow logically from the previous discussion or cover another core area of ${domain}.
+Return ONLY the new question, nothing else.`,
+          },
+        ],
+        { temperature: 0.7, max_tokens: 150 }
+      );
+      if (nextQuestionResponse?.choices?.[0]?.message?.content) {
+        nextQuestion = nextQuestionResponse.choices[0].message.content.trim();
+      }
+    } catch (aiErr) {
+      console.error("Groq AI Error in nextQuestion:", aiErr.message || aiErr);
+    }
+
+    await interview.save();
+
+    return res.json({ feedback, nextQuestion, isComplete: false });
+  } catch (err) {
+    console.error("submitAnswer error:", err);
+    res
+      .status(500)
+      .json({ message: "Internal server error", error: err.message });
+  }
+};
+
+// ── Get All Completed Interviews ──────────────────────────
+const getInterviews = async (req, res) => {
+  try {
+    const interviews = await Interview.find({
+      userId: req.userId,
+      isComplete: true,
+    })
+      .select("domain score duration questionsAnswered createdAt")
+      .sort({ createdAt: -1 });
+
+    const mapped = interviews.map((i) => ({
+      id: i._id,
+      topic: i.domain,
+      score: i.score,
+      duration: i.duration,
+      date: i.createdAt,
+    }));
+
+    res.json({ interviews: mapped });
+  } catch (err) {
+    res
+      .status(500)
+      .json({ message: "Failed to fetch interviews", error: err.message });
+  }
+};
+
+// ── Get Single Interview ──────────────────────────────────
+const getInterview = async (req, res) => {
+  try {
+    const interview = await Interview.findOne({
+      _id: req.params.id,
+      userId: req.userId,
+    });
+    if (!interview)
+      return res.status(404).json({ message: "Interview not found" });
+    res.json({ interview });
+  } catch (err) {
+    res.status(500).json({ message: "Server error", error: err.message });
+  }
+};
+
+module.exports = { startInterview, submitAnswer, getInterviews, getInterview };
