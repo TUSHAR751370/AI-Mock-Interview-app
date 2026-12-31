@@ -882,7 +882,7 @@ const DashboardContent = () => {
                         key={interview.id}
                         className="p-5 border border-border/50 hover:border-primary/40 hover:shadow-sm transition-all group"
                       >
-                        <div className="flex items-center gap-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                           <div className="w-11 h-11 rounded-xl bg-muted/50 border border-border/60 flex items-center justify-center text-xl flex-shrink-0 group-hover:border-primary/30 transition-colors">
                             {meta?.icon || "🎯"}
                           </div>
@@ -950,7 +950,7 @@ const DashboardContent = () => {
                               variant="outline"
                               size="sm"
                               onClick={() => openInterviewDetails(interview.id)}
-                              className="rounded-full text-xs border-border/60 hidden sm:flex"
+                              className="rounded-full text-xs border-border/60"
                             >
                               Details
                             </Button>

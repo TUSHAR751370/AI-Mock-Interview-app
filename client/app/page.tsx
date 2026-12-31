@@ -214,7 +214,7 @@ export default function Home() {
                 ✨ AI-Powered Interview Platform
               </div>
             </div>
-            <h1 className="text-5xl md:text-7xl font-bold text-foreground leading-tight">
+            <h1 className="text-4xl sm:text-5xl md:text-7xl font-bold text-foreground leading-tight">
               Master Your{" "}
               <span className="bg-gradient-to-r from-primary to-accent bg-clip-text text-transparent">
                 Interview Skills
@@ -734,8 +734,8 @@ export default function Home() {
 
       {/* CTA Section */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20">
-        <div className="bg-gradient-to-r from-primary/10 to-accent/10 rounded-2xl p-12 md:p-16 text-center border border-primary/20">
-          <h2 className="text-3xl md:text-5xl font-bold mb-6 text-foreground">
+        <div className="bg-gradient-to-r from-primary/10 to-accent/10 rounded-2xl p-6 sm:p-10 md:p-16 text-center border border-primary/20">
+          <h2 className="text-2xl sm:text-3xl md:text-5xl font-bold mb-6 text-foreground">
             Ready to Excel in Your Next Interview?
           </h2>
           <p className="text-lg text-muted-foreground mb-8 max-w-2xl mx-auto">

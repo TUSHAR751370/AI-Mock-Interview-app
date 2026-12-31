@@ -322,7 +322,7 @@ const InterviewContent = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="min-h-dvh bg-background flex flex-col">
       {/* Sticky Header */}
       <div className="border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 sticky top-16 z-30">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3">
