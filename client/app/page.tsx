@@ -3,19 +3,27 @@
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { getToken } from "@/lib/auth";
+import { useAuth } from "@/hooks/useAuth";
 import { useEffect, useState } from "react";
 
 export default function Home() {
   const router = useRouter();
+  const { isLoggedIn } = useAuth();
   const [activeTab, setActiveTab] = useState(0);
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
 
+  // Support smooth scrolling when landing with a hash link (e.g. /#features from /login)
   useEffect(() => {
-    if (getToken()) {
-      router.push("/dashboard");
+    const hash = window.location.hash;
+    if (hash) {
+      const target = document.querySelector(hash);
+      if (target) {
+        setTimeout(() => {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 100);
+      }
     }
-  }, [router]);
+  }, []);
 
   // Auto-rotate testimonials
   useEffect(() => {
@@ -219,21 +227,33 @@ export default function Home() {
             every session.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center pt-4">
-            <Button
-              size="lg"
-              onClick={() => router.push("/register")}
-              className="bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white rounded-full px-8"
-            >
-              Start Free Practice
-            </Button>
-            <Button
-              size="lg"
-              variant="outline"
-              onClick={() => router.push("/login")}
-              className="rounded-full px-8"
-            >
-              Sign In
-            </Button>
+            {isLoggedIn ? (
+              <Button
+                size="lg"
+                onClick={() => router.push("/dashboard")}
+                className="bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white rounded-full px-8"
+              >
+                Go to Dashboard →
+              </Button>
+            ) : (
+              <>
+                <Button
+                  size="lg"
+                  onClick={() => router.push("/register")}
+                  className="bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white rounded-full px-8"
+                >
+                  Start Free Practice
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  onClick={() => router.push("/login")}
+                  className="rounded-full px-8"
+                >
+                  Sign In
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -431,7 +451,7 @@ export default function Home() {
       </section>
 
       {/* Features Section */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-24">
+      <section id="features" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-24 scroll-mt-20">
         <div className="text-center mb-16">
           <h2 className="text-4xl md:text-5xl font-bold text-foreground mb-4">
             Everything You Need to Succeed
@@ -552,7 +572,7 @@ export default function Home() {
       </section>
 
       {/* Domains Section */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-24">
+      <section id="domains" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-24 scroll-mt-20">
         <div className="text-center mb-12">
           <h2 className="text-4xl md:text-5xl font-bold text-foreground mb-4">
             Practice Across Multiple Domains
@@ -576,7 +596,7 @@ export default function Home() {
       </section>
 
       {/* How It Works */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-24">
+      <section id="how-it-works" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-24 scroll-mt-20">
         <div className="text-center mb-12">
           <h2 className="text-4xl md:text-5xl font-bold text-foreground mb-4">
             How It Works
@@ -723,21 +743,33 @@ export default function Home() {
             use, no credit card required.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Button
-              size="lg"
-              onClick={() => router.push("/register")}
-              className="bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white rounded-full px-8"
-            >
-              Start Practicing Now
-            </Button>
-            <Button
-              size="lg"
-              variant="outline"
-              onClick={() => router.push("/login")}
-              className="rounded-full px-8"
-            >
-              Already have an account?
-            </Button>
+            {isLoggedIn ? (
+              <Button
+                size="lg"
+                onClick={() => router.push("/dashboard")}
+                className="bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white rounded-full px-8"
+              >
+                Open Your Dashboard →
+              </Button>
+            ) : (
+              <>
+                <Button
+                  size="lg"
+                  onClick={() => router.push("/register")}
+                  className="bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white rounded-full px-8"
+                >
+                  Start Practicing Now
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  onClick={() => router.push("/login")}
+                  className="rounded-full px-8"
+                >
+                  Already have an account?
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </section>
