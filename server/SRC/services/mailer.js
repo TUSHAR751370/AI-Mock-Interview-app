@@ -18,26 +18,129 @@ function getTransporterConfig() {
         port,
         secure: port === 465,
         auth: { user, pass },
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 10000,
       },
-      from: process.env.SMTP_FROM || process.env.EMAIL_FROM || `"AI Mock Interview" <${user}>`,
+      from:
+        process.env.SMTP_FROM ||
+        process.env.EMAIL_FROM ||
+        `"AI Mock Interview" <${user}>`,
     };
   }
 
-  // Default to Gmail when only EMAIL_USER/EMAIL_PASS (or SMTP_USER/SMTP_PASS) are provided
   return {
     config: {
       service: service || "gmail",
       auth: { user, pass },
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
     },
-    from: process.env.SMTP_FROM || process.env.EMAIL_FROM || `"AI Mock Interview" <${user}>`,
+    from:
+      process.env.SMTP_FROM ||
+      process.env.EMAIL_FROM ||
+      `"AI Mock Interview" <${user}>`,
   };
 }
 
 function isMailerConfigured() {
-  return Boolean(getTransporterConfig());
+  return Boolean(
+    process.env.BREVO_API_KEY ||
+      process.env.RESEND_API_KEY ||
+      getTransporterConfig()
+  );
+}
+
+async function sendViaBrevo({ to, subject, text, html }) {
+  const apiKey = process.env.BREVO_API_KEY;
+  const senderEmail =
+    process.env.EMAIL_FROM_ADDRESS ||
+    process.env.EMAIL_USER ||
+    process.env.SMTP_USER;
+
+  if (!senderEmail) {
+    return { sent: false, reason: "MISSING_SENDER_EMAIL" };
+  }
+
+  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      "api-key": apiKey,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      sender: {
+        name: process.env.EMAIL_FROM_NAME || "AI Mock Interview",
+        email: senderEmail,
+      },
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+      htmlContent: html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Brevo API ${res.status}: ${errText}`);
+  }
+  const data = await res.json();
+  return { sent: true, messageId: data.messageId || "brevo" };
+}
+
+async function sendViaResend({ to, subject, text, html }) {
+  const apiKey = process.env.RESEND_API_KEY;
+  const from =
+    process.env.EMAIL_FROM ||
+    process.env.SMTP_FROM ||
+    "AI Mock Interview <onboarding@resend.dev>";
+
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject,
+      text,
+      html,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Resend API ${res.status}: ${errText}`);
+  }
+  const data = await res.json();
+  return { sent: true, messageId: data.id || "resend" };
 }
 
 async function sendMail({ to, subject, text, html }) {
+  // 1. Prefer HTTPS API providers (works on Render Free Tier port 443!)
+  if (process.env.BREVO_API_KEY) {
+    try {
+      return await sendViaBrevo({ to, subject, text, html });
+    } catch (err) {
+      console.error("[MAILER] Brevo send failed:", err.message || err);
+      return { sent: false, reason: "BREVO_FAILED", error: err.message };
+    }
+  }
+
+  if (process.env.RESEND_API_KEY) {
+    try {
+      return await sendViaResend({ to, subject, text, html });
+    } catch (err) {
+      console.error("[MAILER] Resend send failed:", err.message || err);
+      return { sent: false, reason: "RESEND_FAILED", error: err.message };
+    }
+  }
+
+  // 2. Fallback to Nodemailer SMTP (with fast timeouts so requests never hang)
   const setup = getTransporterConfig();
   if (!setup) {
     return { sent: false, reason: "SMTP_NOT_CONFIGURED" };
@@ -54,12 +157,17 @@ async function sendMail({ to, subject, text, html }) {
     });
     return { sent: true, messageId: info.messageId };
   } catch (err) {
-    console.error("[MAILER] Failed to send email:", err.message || err);
+    console.error("[MAILER] SMTP send failed:", err.message || err);
     return { sent: false, reason: "SEND_FAILED", error: err.message };
   }
 }
 
-async function sendPasswordResetEmail({ to, name = "there", resetUrl, expiresInMinutes = 15 }) {
+async function sendPasswordResetEmail({
+  to,
+  name = "there",
+  resetUrl,
+  expiresInMinutes = 15,
+}) {
   const subject = "Reset your AI Mock Interview password";
   const text = `Hi ${name},\n\nWe received a request to reset your password.\nUse the link below within ${expiresInMinutes} minutes:\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`;
   const html = `
