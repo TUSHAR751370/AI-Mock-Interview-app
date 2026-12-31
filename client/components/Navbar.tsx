@@ -11,7 +11,7 @@ export function Navbar() {
   const pathname = usePathname();
 
   // ✅ Single source of truth — no more getToken() / removeToken()
-  const { isLoggedIn, user, logout } = useAuth();
+  const { isLoggedIn, user, logout, hasPermission } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
@@ -32,12 +32,20 @@ export function Navbar() {
   // User's first initial for avatar
   const initial = user?.name?.charAt(0).toUpperCase() ?? "U";
   const firstName = user?.name?.split(" ")[0] ?? "there";
+  const userRole = (user?.role || "student").toLowerCase();
 
   const navLinks = isLoggedIn
     ? [
         { href: "/dashboard", label: "Dashboard", icon: "⚡" },
         { href: "/dashboard?practice=true", label: "Practice", icon: "🎯" },
-        { href: "/dashboard?tab=history#sessions-history", label: "My Sessions", icon: "📊" },
+        { href: "/dashboard?tab=arena", label: "Peer Arena", icon: "🏆" },
+        ...(hasPermission("mentor:view_students")
+          ? [{ href: "/mentor", label: "Mentor", icon: "🧑‍🏫" }]
+          : []),
+        ...(hasPermission("admin:view_analytics") ||
+        hasPermission("admin:manage_users")
+          ? [{ href: "/admin", label: "Admin", icon: "🛠️" }]
+          : []),
       ]
     : [
         { href: "/#features", label: "Features", icon: "✨" },
@@ -117,6 +125,9 @@ export function Navbar() {
                     <span className="text-foreground font-semibold">
                       {firstName}
                     </span>
+                  </span>
+                  <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                    {userRole}
                   </span>
                 </div>
 

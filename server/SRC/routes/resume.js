@@ -1,5 +1,8 @@
 const express = require("express");
 const { protect } = require("../middleware/auth.js");
+const { requirePermission } = require("../middleware/rbac.js");
+const { checkMaintenanceMode } = require("../middleware/settings.js");
+const { PERMISSIONS } = require("../config/rbac.js");
 const multer=require("multer");
 const { analyzeResume } = require("../controllers/resumecontroller.js");
 const router = express.Router();
@@ -39,6 +42,6 @@ const handleUpload = (req, res, next) => {
   });
 };
 
-router.post("/analyze", protect, handleUpload, analyzeResume);
+router.post("/analyze", protect, checkMaintenanceMode, requirePermission(PERMISSIONS.RESUME_ANALYZE), handleUpload, analyzeResume);
 
 module.exports = router;

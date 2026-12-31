@@ -1,82 +1,96 @@
-const Groq = require("groq-sdk");
-const Interview = require("../models/Interview.js");
+const Interview = require("../models/interview.js");
+const {
+  getCompanyProfile,
+  listCompanyProfiles,
+} = require("../config/companyProfiles.js");
+const { getSystemSettings } = require("../middleware/settings.js");
+const {
+  DIFFICULTY_LEVELS,
+  adjustDifficulty,
+  isSkipResponse,
+  detectRepeatedAnswer,
+  generateInitialQuestion,
+  evaluateAnswer,
+  generateAdaptiveNextQuestion,
+  generateFinalReport,
+} = require("../services/adaptiveEngine.js");
 
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || process.env.GROK_API_KEY,
-});
+const DEFAULT_TOTAL_QUESTIONS = 5;
 
-const GROQ_MODELS = [
-  "openai/gpt-oss-120b",
-  "openai/gpt-oss-20b",
-  "qwen/qwen3.8-27b",
-  "llama-3.3-70b-versatile",
-];
-
-async function callGroqWithFallback(messages, options = {}) {
-  let lastErr = null;
-  for (const model of GROQ_MODELS) {
-    try {
-      const completion = await groq.chat.completions.create({
-        model,
-        messages,
-        ...options,
-      });
-      if (completion?.choices?.[0]?.message?.content) {
-        return completion;
-      }
-    } catch (err) {
-      lastErr = err;
-      console.warn(`Groq model ${model} failed: ${err.message || err}. Trying next model...`);
-    }
+// ── List Company Profiles ─────────────────────────────────
+const getCompanies = async (req, res) => {
+  try {
+    res.json({ companies: listCompanyProfiles() });
+  } catch (err) {
+    res
+      .status(500)
+      .json({ message: "Failed to fetch company profiles", error: err.message });
   }
-  throw lastErr || new Error("All Groq models failed");
-}
-
-const systemPrompt = (domain) =>
-  `
-You are a senior technical interviewer conducting a mock interview for a ${domain} developer role.
-Ask one clear, specific technical question at a time.
-After the candidate answers, provide feedback and the next question.
-
-Return ONLY the question, nothing else.
-`.trim();
+};
 
 // ── Start Interview ───────────────────────────────────────
 const startInterview = async (req, res) => {
   try {
-    const { domain = "General" } = req.body;
+    const {
+      domain = "General",
+      company = "standard",
+      initialDifficulty,
+      totalQuestions,
+    } = req.body;
+
     if (!domain) return res.status(400).json({ message: "Domain is required" });
 
-    let firstQuestion = `Can you introduce yourself and walk me through your experience with ${domain}?`;
+    const sysSettings = await getSystemSettings();
+    const companyProfile = getCompanyProfile(company);
+    const difficulty = DIFFICULTY_LEVELS.includes(initialDifficulty)
+      ? initialDifficulty
+      : companyProfile.defaultDifficulty || "Medium";
+    const fallbackTotal =
+      sysSettings.defaultInterviewQuestions || DEFAULT_TOTAL_QUESTIONS;
+    const total = Math.max(
+      3,
+      Math.min(10, Number(totalQuestions) || fallbackTotal)
+    );
 
-    try {
-      const completion = await callGroqWithFallback(
-        [
-          { role: "system", content: systemPrompt(domain) },
-          {
-            role: "user",
-            content: `Start the interview. Ask me the first ${domain} technical question. Only ask the question, no preamble.`,
-          },
-        ],
-        { temperature: 0.7 }
-      );
-
-      if (completion?.choices?.[0]?.message?.content) {
-        firstQuestion = completion.choices[0].message.content.trim();
-      }
-    } catch (aiErr) {
-      console.error("Groq AI Error in startInterview:", aiErr.message || aiErr);
-    }
+    const firstQuestion = await generateInitialQuestion({
+      domain,
+      difficulty,
+      companyProfile,
+    });
 
     const interview = await Interview.create({
       userId: req.userId,
       domain,
-      messages: [{ role: "ai", content: firstQuestion }],
+      company: companyProfile.id,
+      companyName: companyProfile.name,
+      companyType: companyProfile.type,
+      currentDifficulty: difficulty,
+      totalQuestions: total,
+      askedQuestions: [firstQuestion],
+      messages: [
+        {
+          role: "ai",
+          content: firstQuestion,
+          type: "question",
+          difficulty,
+        },
+      ],
     });
 
     res.status(201).json({
       sessionId: interview._id,
       question: firstQuestion,
+      difficulty,
+      totalQuestions: total,
+      company: {
+        id: companyProfile.id,
+        name: companyProfile.name,
+        shortName: companyProfile.shortName,
+        type: companyProfile.type,
+        icon: companyProfile.icon,
+        expectedBar: companyProfile.expectedBar,
+        tagline: companyProfile.tagline,
+      },
     });
   } catch (err) {
     console.error("startInterview error:", err);
@@ -86,133 +100,218 @@ const startInterview = async (req, res) => {
   }
 };
 
-// ── Submit Answer ─────────────────────────────────────────
+// ── Submit Answer (Adaptive) ──────────────────────────────
 const submitAnswer = async (req, res) => {
   try {
-    const {
-      sessionId,
-      answer,
-      domain = "General",
-      questionsAnswered = 0,
-    } = req.body;
+    const { sessionId, answer = "", isSkipped: skipFlag = false } = req.body;
 
-    if (!sessionId || !answer)
-      return res.status(400).json({ message: "Missing required fields" });
+    if (!sessionId) {
+      return res.status(400).json({ message: "Missing sessionId" });
+    }
 
     const interview = await Interview.findOne({
       _id: sessionId,
       userId: req.userId,
     });
-    if (!interview)
+    if (!interview) {
       return res.status(404).json({ message: "Session not found" });
-
-    // 1️⃣ Generate feedback on the answer
-    let feedback = "Good answer! Your response demonstrates understanding of the concept.";
-    try {
-      const feedbackResponse = await callGroqWithFallback(
-        [
-          {
-            role: "user",
-            content: `You are an expert ${domain} interview evaluator.
-Provide constructive feedback on this interview answer in 2-3 sentences.
-Focus on:
-- Clarity and structure of the response
-- Technical accuracy and depth
-- Communication skills
-- Areas for improvement
-
-Answer: "${answer}"
-
-Return ONLY the feedback, no additional text.`,
-          },
-        ],
-        { temperature: 0.7, max_tokens: 200 }
-      );
-      if (feedbackResponse?.choices?.[0]?.message?.content) {
-        feedback = feedbackResponse.choices[0].message.content.trim();
-      }
-    } catch (aiErr) {
-      console.error("Groq AI Error in feedback:", aiErr.message || aiErr);
     }
 
-    const isComplete = questionsAnswered >= 2; // complete after 3 questions (0, 1, 2)
+    if (interview.isComplete) {
+      return res.json({
+        feedback: interview.feedback,
+        score: interview.score,
+        isComplete: true,
+        progression: interview.progression,
+        finalReport: interview.finalReport,
+      });
+    }
 
-    // 2️⃣ Save messages to DB
+    const domain = interview.domain || "General";
+    const companyProfile = getCompanyProfile(interview.company || "standard");
+    const currentDifficulty = interview.currentDifficulty || "Medium";
+    const totalQuestions = interview.totalQuestions || DEFAULT_TOTAL_QUESTIONS;
+    const questionNumber = interview.progression.length + 1;
+
+    const lastQuestion =
+      interview.askedQuestions[interview.askedQuestions.length - 1] ||
+      [...interview.messages]
+        .reverse()
+        .find((m) => m.role === "ai" && m.type === "question")?.content ||
+      `Tell me about your experience with ${domain}.`;
+
+    const previousUserAnswers = interview.messages
+      .filter((m) => m.role === "user" && !m.isSkipped)
+      .map((m) => m.content);
+
+    const skipped = isSkipResponse(answer, Boolean(skipFlag));
+    const repeated = !skipped && detectRepeatedAnswer(answer, previousUserAnswers);
+
+    let evaluation;
+    if (skipped) {
+      evaluation = {
+        quality: "skipped",
+        score: 0,
+        technicalAccuracy: 0,
+        clarity: 0,
+        depth: 0,
+        topic: "Skipped",
+        feedback:
+          "Question skipped. No problem — let's switch to a more foundational question to keep momentum going.",
+        decision: "decrease",
+        decisionReason: "Candidate skipped the question; stepping down difficulty.",
+        followUpFocus: "foundational concepts",
+      };
+    } else if (repeated) {
+      evaluation = {
+        quality: "repeated",
+        score: 20,
+        technicalAccuracy: 20,
+        clarity: 30,
+        depth: 10,
+        topic: "Repeated Answer",
+        feedback:
+          "It looks like you repeated an earlier answer. Try providing fresh, question-specific details—let's move to a new concept.",
+        decision: "decrease",
+        decisionReason:
+          "Repeated answer detected; lowering difficulty and switching topic.",
+        followUpFocus: "a different core concept",
+      };
+    } else {
+      evaluation = await evaluateAnswer({
+        domain,
+        question: lastQuestion,
+        answer,
+        difficulty: currentDifficulty,
+        conversationHistory: interview.messages,
+        companyProfile,
+      });
+    }
+
+    const nextDifficulty = adjustDifficulty(currentDifficulty, evaluation.decision);
+    const displayAnswer = skipped ? "[Skipped Question]" : answer.trim();
+
     interview.messages.push({
       role: "user",
-      content: answer,
+      content: displayAnswer,
+      type: "answer",
+      difficulty: currentDifficulty,
+      isSkipped: skipped,
+      isRepeated: repeated,
       timestamp: new Date(),
     });
+
     interview.messages.push({
       role: "ai",
-      content: feedback,
+      content: evaluation.feedback,
+      type: "feedback",
+      difficulty: currentDifficulty,
+      decision: evaluation.decision,
+      isSkipped: skipped,
+      isRepeated: repeated,
       timestamp: new Date(),
     });
-    interview.questionsAnswered = questionsAnswered + 1;
 
-    // ── Complete path ──────────────────────────────────────
+    interview.progression.push({
+      questionNumber,
+      question: lastQuestion,
+      answer: displayAnswer,
+      topic: evaluation.topic,
+      difficulty: currentDifficulty,
+      nextDifficulty,
+      decision: evaluation.decision,
+      decisionReason: evaluation.decisionReason,
+      quality: evaluation.quality,
+      score: evaluation.score,
+      technicalAccuracy: evaluation.technicalAccuracy,
+      clarity: evaluation.clarity,
+      depth: evaluation.depth,
+      feedback: evaluation.feedback,
+      isSkipped: skipped,
+      isRepeated: repeated,
+      timestamp: new Date(),
+    });
+
+    interview.currentDifficulty = nextDifficulty;
+    interview.questionsAnswered = interview.progression.length;
+
+    const isComplete = interview.questionsAnswered >= totalQuestions;
+
     if (isComplete) {
-      let score = 75;
-      try {
-        const scoreResponse = await callGroqWithFallback(
-          [
-            {
-              role: "user",
-              content: `Rate this interview answer on a scale of 1-100 for a ${domain} position.
-Consider technical accuracy, communication, and problem-solving.
-Return ONLY a number between 10-100, nothing else.
-Answer: "${answer}"`,
-            },
-          ],
-          { temperature: 0.5, max_tokens: 10 }
-        );
-        const scoreRaw = scoreResponse?.choices?.[0]?.message?.content?.trim();
-        score = Math.max(10, Math.min(100, parseInt(scoreRaw) || 75));
-      } catch (aiErr) {
-        console.error("Groq AI Error in scoring:", aiErr.message || aiErr);
-      }
+      const finalReport = await generateFinalReport({
+        domain,
+        progression: interview.progression,
+        companyProfile,
+      });
 
-      interview.score = score;
+      interview.score = finalReport.overallScore;
+      interview.finalReport = finalReport;
+      interview.feedback = finalReport.summary;
       interview.isComplete = true;
-      interview.feedback = feedback;
       interview.duration = Math.max(
         1,
-        Math.round((Date.now() - interview.createdAt.getTime()) / 60000),
+        Math.round((Date.now() - interview.createdAt.getTime()) / 60000)
       );
 
       await interview.save();
 
-      return res.json({ feedback, score, isComplete: true });
+      return res.json({
+        feedback: evaluation.feedback,
+        score: finalReport.overallScore,
+        answerScore: evaluation.score,
+        difficulty: currentDifficulty,
+        nextDifficulty,
+        decision: evaluation.decision,
+        decisionReason: evaluation.decisionReason,
+        topic: evaluation.topic,
+        isSkipped: skipped,
+        isRepeated: repeated,
+        isComplete: true,
+        progression: interview.progression,
+        finalReport,
+      });
     }
 
-    // ── Continue path ──────────────────────────────────────
-    let nextQuestion = `Can you describe a practical challenge you faced when implementing a solution in ${domain}?`;
-    try {
-      const nextQuestionResponse = await callGroqWithFallback(
-        [
-          ...interview.messages.map((m) => ({
-            role: m.role === "ai" ? "assistant" : "user",
-            content: m.content,
-          })),
-          {
-            role: "user",
-            content: `The candidate just answered. Now ask the next technical question for a ${domain} developer role.
-Make it follow logically from the previous discussion or cover another core area of ${domain}.
-Return ONLY the new question, nothing else.`,
-          },
-        ],
-        { temperature: 0.7, max_tokens: 150 }
-      );
-      if (nextQuestionResponse?.choices?.[0]?.message?.content) {
-        nextQuestion = nextQuestionResponse.choices[0].message.content.trim();
-      }
-    } catch (aiErr) {
-      console.error("Groq AI Error in nextQuestion:", aiErr.message || aiErr);
-    }
+    const nextQuestion = await generateAdaptiveNextQuestion({
+      domain,
+      targetDifficulty: nextDifficulty,
+      decision: evaluation.decision,
+      lastQuestion,
+      lastAnswer: displayAnswer,
+      followUpFocus: evaluation.followUpFocus,
+      askedQuestions: interview.askedQuestions,
+      conversationHistory: interview.messages,
+      isSkipped: skipped,
+      isRepeated: repeated,
+      companyProfile,
+    });
+
+    interview.askedQuestions.push(nextQuestion);
+    interview.messages.push({
+      role: "ai",
+      content: nextQuestion,
+      type: "question",
+      difficulty: nextDifficulty,
+      timestamp: new Date(),
+    });
 
     await interview.save();
 
-    return res.json({ feedback, nextQuestion, isComplete: false });
+    return res.json({
+      feedback: evaluation.feedback,
+      nextQuestion,
+      answerScore: evaluation.score,
+      difficulty: currentDifficulty,
+      nextDifficulty,
+      decision: evaluation.decision,
+      decisionReason: evaluation.decisionReason,
+      topic: evaluation.topic,
+      isSkipped: skipped,
+      isRepeated: repeated,
+      questionsAnswered: interview.questionsAnswered,
+      totalQuestions,
+      isComplete: false,
+    });
   } catch (err) {
     console.error("submitAnswer error:", err);
     res
@@ -228,15 +327,24 @@ const getInterviews = async (req, res) => {
       userId: req.userId,
       isComplete: true,
     })
-      .select("domain score duration questionsAnswered createdAt")
+      .select(
+        "domain company companyName companyType score duration questionsAnswered createdAt finalReport mentorFeedback"
+      )
       .sort({ createdAt: -1 });
 
     const mapped = interviews.map((i) => ({
       id: i._id,
       topic: i.domain,
+      company: i.company || "standard",
+      companyName: i.companyName || "Standard Interview",
+      companyType: i.companyType || "General",
       score: i.score,
       duration: i.duration,
       date: i.createdAt,
+      peakDifficulty: i.finalReport?.peakDifficulty || "Medium",
+      meetsStandard: i.finalReport?.companyEvaluation?.meetsStandard ?? null,
+      verdict: i.finalReport?.companyEvaluation?.verdict || "",
+      mentorFeedbackCount: i.mentorFeedback?.length || 0,
     }));
 
     res.json({ interviews: mapped });
@@ -262,4 +370,10 @@ const getInterview = async (req, res) => {
   }
 };
 
-module.exports = { startInterview, submitAnswer, getInterviews, getInterview };
+module.exports = {
+  getCompanies,
+  startInterview,
+  submitAnswer,
+  getInterviews,
+  getInterview,
+};

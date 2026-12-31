@@ -1,5 +1,8 @@
 "use client";
 
+import { ArenaPanel } from "@/components/ArenaPanel";
+import { ReadinessPanel } from "@/components/ReadinessPanel";
+import { SecurityPanel } from "@/components/SecurityPanel";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useAuth } from "@/hooks/useAuth";
@@ -13,7 +16,83 @@ interface Interview {
   score: number;
   duration: number;
   topic: string;
+  company?: string;
+  companyName?: string;
+  companyType?: string;
+  peakDifficulty?: string;
+  meetsStandard?: boolean | null;
+  verdict?: string;
+  mentorFeedbackCount?: number;
 }
+
+interface DetailedInterview {
+  _id: string;
+  domain: string;
+  companyName?: string;
+  companyType?: string;
+  score: number;
+  duration: number;
+  createdAt: string;
+  finalReport?: {
+    startingDifficulty?: string;
+    peakDifficulty?: string;
+    endingDifficulty?: string;
+    summary?: string;
+    strengths?: string[];
+    weaknesses?: string[];
+    recommendations?: string[];
+    breakdown?: {
+      technicalAccuracy: number;
+      communicationClarity: number;
+      problemSolvingDepth: number;
+    };
+    companyEvaluation?: {
+      companyName?: string;
+      expectedBar?: number;
+      meetsStandard?: boolean;
+      verdict?: string;
+      companyFeedback?: string;
+    };
+  };
+  progression?: {
+    questionNumber: number;
+    topic: string;
+    difficulty: string;
+    nextDifficulty: string;
+    decision: string;
+    score: number;
+    isSkipped?: boolean;
+    isRepeated?: boolean;
+  }[];
+  mentorFeedback?: {
+    mentorName: string;
+    comment: string;
+    rating: number;
+    createdAt: string;
+  }[];
+}
+
+interface CompanyProfileOption {
+  id: string;
+  name: string;
+  shortName: string;
+  type: string;
+  icon: string;
+  tagline: string;
+  defaultDifficulty: string;
+  expectedBar: number;
+}
+
+const DEFAULT_COMPANY_PROFILES: CompanyProfileOption[] = [
+  { id: "standard", name: "Standard Interview", shortName: "Standard", type: "General", icon: "🎯", tagline: "Balanced technical & communication round", defaultDifficulty: "Medium", expectedBar: 70 },
+  { id: "google", name: "Google", shortName: "Google", type: "Product-Based", icon: "🔍", tagline: "Deep technical rigor, algorithms & scalability", defaultDifficulty: "Hard", expectedBar: 82 },
+  { id: "amazon", name: "Amazon", shortName: "Amazon", type: "Product-Based", icon: "📦", tagline: "Leadership Principles, ownership & trade-offs", defaultDifficulty: "Medium", expectedBar: 78 },
+  { id: "microsoft", name: "Microsoft", shortName: "Microsoft", type: "Product-Based", icon: "🪟", tagline: "Clean design, collaboration & fundamentals", defaultDifficulty: "Medium", expectedBar: 76 },
+  { id: "meta", name: "Meta", shortName: "Meta", type: "Product-Based", icon: "🌐", tagline: "Fast execution & high-scale architecture", defaultDifficulty: "Hard", expectedBar: 80 },
+  { id: "tcs", name: "TCS", shortName: "TCS", type: "Service-Based", icon: "🏢", tagline: "Core fundamentals, SQL/OOP & client readiness", defaultDifficulty: "Easy", expectedBar: 62 },
+  { id: "infosys", name: "Infosys", shortName: "Infosys", type: "Service-Based", icon: "💼", tagline: "Foundations, logical reasoning & agility", defaultDifficulty: "Easy", expectedBar: 60 },
+  { id: "startup", name: "High-Growth Startup", shortName: "Startup", type: "Startup", icon: "🚀", tagline: "Practical shipping, debugging & ownership", defaultDifficulty: "Medium", expectedBar: 72 },
+];
 
 interface ResumeAnalysis {
   summary: string;
@@ -451,8 +530,17 @@ const DashboardContent = () => {
   const [dataLoading, setDataLoading] = useState(true);
   const [ShowDomainSelector, setShowDomainSelector] = useState(false);
   const [hoveredDomain, setHoveredDomain] = useState<string | null>(null);
+  const [companies, setCompanies] = useState<CompanyProfileOption[]>(
+    DEFAULT_COMPANY_PROFILES,
+  );
+  const [selectedCompany, setSelectedCompany] = useState<string>("standard");
+  const [selectedDetail, setSelectedDetail] =
+    useState<DetailedInterview | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [filterDomain, setFilterDomain] = useState<String>("All");
-  const [activeTab, setActiveTab] = useState<"history" | "resume">("history");
+  const [activeTab, setActiveTab] = useState<
+    "history" | "resume" | "readiness" | "arena" | "security"
+  >("history");
 
   useEffect(() => {
     const tab = searchParams.get("tab");
@@ -463,6 +551,12 @@ const DashboardContent = () => {
       }, 150);
     } else if (tab === "resume") {
       setActiveTab("resume");
+    } else if (tab === "readiness") {
+      setActiveTab("readiness");
+    } else if (tab === "arena") {
+      setActiveTab("arena");
+    } else if (tab === "security") {
+      setActiveTab("security");
     }
     if (searchParams.get("practice") === "true") {
       setShowDomainSelector(true);
@@ -476,8 +570,22 @@ const DashboardContent = () => {
   }, [isLoggedIn, authLoading, router]);
 
   useEffect(() => {
-    if (isLoggedIn) fetchInterviews();
+    if (isLoggedIn) {
+      fetchInterviews();
+      fetchCompanies();
+    }
   }, [isLoggedIn]);
+
+  const fetchCompanies = async () => {
+    try {
+      const res = await axiosInstance.get("/api/interview/companies");
+      if (Array.isArray(res.data?.companies) && res.data.companies.length) {
+        setCompanies(res.data.companies);
+      }
+    } catch {
+      // Fallback profiles already loaded
+    }
+  };
   const fetchInterviews = async () => {
     try {
       setDataLoading(true);
@@ -498,8 +606,32 @@ const DashboardContent = () => {
       setDataLoading(false);
     }
   };
-  const handleSelectDomain = (domain: string) => {
-    router.push(`/interview?domain=${encodeURIComponent(domain)}`);
+  const handleSelectDomain = (domain: string, companyId?: string) => {
+    const chosenCompany = companyId || selectedCompany || "standard";
+    router.push(
+      `/interview?domain=${encodeURIComponent(domain)}&company=${encodeURIComponent(chosenCompany)}`,
+    );
+  };
+
+  const openInterviewDetails = async (id: string) => {
+    try {
+      setDetailLoading(true);
+      let res;
+      try {
+        res = await axiosInstance.get(`/api/interview/${id}`);
+      } catch (err: any) {
+        if (err?.response?.status === 404) {
+          res = await axiosInstance.get(`/api/interviews/${id}`);
+        } else {
+          throw err;
+        }
+      }
+      setSelectedDetail(res.data.interview || null);
+    } catch (err) {
+      console.error("Failed to fetch interview details:", err);
+    } finally {
+      setDetailLoading(false);
+    }
   };
   if (authLoading) {
     return (
@@ -642,12 +774,14 @@ const DashboardContent = () => {
           </Card>
         )}
         <section id="sessions-history" ref={historyRef} className="scroll-mt-24">
-          <div className="flex items-center gap-1 mb-6 border-b border-border/50">
-            {(["history", "resume"] as const).map((tab) => (
+          <div className="flex items-center gap-1 mb-6 border-b border-border/50 overflow-x-auto">
+            {(
+              ["history", "resume", "readiness", "arena", "security"] as const
+            ).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
-                className={`px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px transition-all ${
+                className={`px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px transition-all whitespace-nowrap ${
                   activeTab === tab
                     ? "border-primary text-primary"
                     : "border-transparent text-muted-foreground hover:text-foreground"
@@ -655,7 +789,13 @@ const DashboardContent = () => {
               >
                 {tab === "history"
                   ? "📋 Interview History"
-                  : "📄 Resume Analysis"}
+                  : tab === "resume"
+                    ? "📄 Resume Analysis"
+                    : tab === "readiness"
+                      ? "🎯 Placement Readiness"
+                      : tab === "arena"
+                        ? "🏆 Peer Arena"
+                        : "🔐 Security"}
               </button>
             ))}
           </div>
@@ -752,6 +892,29 @@ const DashboardContent = () => {
                                 {interview.topic}
                               </p>
                               <ScoreBadge score={interview.score} />
+                              {interview.company &&
+                                interview.company !== "standard" && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                                    {interview.companyName || interview.company}
+                                  </span>
+                                )}
+                              {interview.meetsStandard === true && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                                  Met Bar
+                                </span>
+                              )}
+                              {interview.meetsStandard === false &&
+                                interview.company &&
+                                interview.company !== "standard" && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+                                    Below Bar
+                                  </span>
+                                )}
+                              {(interview.mentorFeedbackCount || 0) > 0 && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                                  🧑‍🏫 {interview.mentorFeedbackCount} feedback
+                                </span>
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
                               <span>
@@ -786,6 +949,7 @@ const DashboardContent = () => {
                             <Button
                               variant="outline"
                               size="sm"
+                              onClick={() => openInterviewDetails(interview.id)}
                               className="rounded-full text-xs border-border/60 hidden sm:flex"
                             >
                               Details
@@ -794,7 +958,10 @@ const DashboardContent = () => {
                               size="sm"
                               className="rounded-full text-xs bg-gradient-to-r from-primary to-accent hover:opacity-90 text-white"
                               onClick={() =>
-                                handleSelectDomain(interview.topic)
+                                handleSelectDomain(
+                                  interview.topic,
+                                  interview.company || "standard",
+                                )
                               }
                             >
                               Retake
@@ -811,6 +978,11 @@ const DashboardContent = () => {
           {activeTab === "resume" && (
             <ResumePanel onDomainSelect={handleSelectDomain} />
           )}
+          {activeTab === "readiness" && (
+            <ReadinessPanel onStartInterview={handleSelectDomain} />
+          )}
+          {activeTab === "arena" && <ArenaPanel />}
+          {activeTab === "security" && <SecurityPanel />}
         </section>
       </div>
       {ShowDomainSelector && (
@@ -820,14 +992,14 @@ const DashboardContent = () => {
             if (e.target === e.currentTarget) setShowDomainSelector(false);
           }}
         >
-          <Card className="w-full max-w-xl p-6 border border-border shadow-2xl">
-            <div className="flex items-start justify-between mb-6">
+          <Card className="w-full max-w-2xl p-6 border border-border shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between mb-5">
               <div>
                 <h2 className="text-xl font-black text-foreground mb-1">
-                  Pick a Domain
+                  Start AI Recruiter Simulator
                 </h2>
                 <p className="text-sm text-muted-foreground">
-                  Choose what you want to practice today
+                  Choose a company hiring style and technical domain
                 </p>
               </div>
               <button
@@ -838,6 +1010,61 @@ const DashboardContent = () => {
               </button>
             </div>
 
+            {/* Step 1: Company Profile */}
+            <div className="mb-5">
+              <div className="flex items-center justify-between mb-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  1. Company Interview Style
+                </p>
+                {(() => {
+                  const active = companies.find((c) => c.id === selectedCompany);
+                  return active ? (
+                    <span className="text-[11px] font-medium text-primary">
+                      {active.type} · Starts {active.defaultDifficulty} · Bar{" "}
+                      {active.expectedBar}%
+                    </span>
+                  ) : null;
+                })()}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {companies.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setSelectedCompany(c.id)}
+                    className={`p-2.5 rounded-xl border text-left transition-all ${
+                      selectedCompany === c.id
+                        ? "border-primary bg-primary/10 shadow-sm"
+                        : "border-border/60 hover:border-primary/40"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <span className="text-sm">{c.icon}</span>
+                      <span className="text-xs font-bold text-foreground truncate">
+                        {c.shortName}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-muted-foreground truncate">
+                      {c.type}
+                    </p>
+                  </button>
+                ))}
+              </div>
+              {(() => {
+                const active = companies.find((c) => c.id === selectedCompany);
+                return active ? (
+                  <p className="text-xs text-muted-foreground mt-2 px-3 py-2 rounded-lg bg-muted/40 border border-border/40">
+                    {active.icon} <strong className="text-foreground">{active.name}:</strong>{" "}
+                    {active.tagline}
+                  </p>
+                ) : null;
+              })()}
+            </div>
+
+            {/* Step 2: Domain */}
+            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-2.5">
+              2. Pick a Domain to Launch
+            </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-5">
               {INTERVIEW_DOMAINS.map((domain) => (
                 <button
@@ -879,6 +1106,194 @@ const DashboardContent = () => {
             >
               Cancel
             </Button>
+          </Card>
+        </div>
+      )}
+      {/* Past Interview Details & Mentor Feedback Modal */}
+      {(detailLoading || selectedDetail) && (
+        <div
+          className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !detailLoading) {
+              setSelectedDetail(null);
+            }
+          }}
+        >
+          <Card className="w-full max-w-2xl p-6 border border-border shadow-2xl max-h-[88vh] overflow-y-auto space-y-5">
+            {detailLoading && !selectedDetail ? (
+              <div className="py-10 text-center space-y-2">
+                <div className="w-8 h-8 mx-auto rounded-full border-4 border-primary border-t-transparent animate-spin" />
+                <p className="text-xs text-muted-foreground">
+                  Loading interview report…
+                </p>
+              </div>
+            ) : (
+              selectedDetail && (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-black text-foreground">
+                        {selectedDetail.domain} Report
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        {selectedDetail.companyName || "Standard Interview"} ·{" "}
+                        {new Date(selectedDetail.createdAt).toLocaleDateString(
+                          "en-IN",
+                          { day: "numeric", month: "short", year: "numeric" },
+                        )}{" "}
+                        · {selectedDetail.duration} min
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <ScoreBadge score={selectedDetail.score} />
+                      <button
+                        onClick={() => setSelectedDetail(null)}
+                        className="w-8 h-8 rounded-full bg-muted flex items-center justify-center text-sm text-muted-foreground"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+
+                  {selectedDetail.finalReport?.summary && (
+                    <p className="text-xs text-muted-foreground leading-relaxed bg-muted/30 p-3 rounded-xl border border-border/40">
+                      {selectedDetail.finalReport.summary}
+                    </p>
+                  )}
+
+                  {selectedDetail.finalReport?.companyEvaluation?.verdict && (
+                    <div className="p-3.5 rounded-xl border border-primary/25 bg-primary/[0.04] space-y-1">
+                      <p className="text-xs font-bold text-foreground">
+                        {selectedDetail.finalReport.companyEvaluation.companyName}:{" "}
+                        <span className="text-primary">
+                          {selectedDetail.finalReport.companyEvaluation.verdict}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {
+                          selectedDetail.finalReport.companyEvaluation
+                            .companyFeedback
+                        }
+                      </p>
+                    </div>
+                  )}
+
+                  {selectedDetail.finalReport?.breakdown && (
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {[
+                        {
+                          label: "Technical",
+                          val: selectedDetail.finalReport.breakdown
+                            .technicalAccuracy,
+                        },
+                        {
+                          label: "Communication",
+                          val: selectedDetail.finalReport.breakdown
+                            .communicationClarity,
+                        },
+                        {
+                          label: "Problem Solving",
+                          val: selectedDetail.finalReport.breakdown
+                            .problemSolvingDepth,
+                        },
+                      ].map((m) => (
+                        <div
+                          key={m.label}
+                          className="p-3 rounded-xl border border-border/50 text-center"
+                        >
+                          <p className="text-lg font-black text-foreground">
+                            {m.val}%
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">
+                            {m.label}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {selectedDetail.progression &&
+                    selectedDetail.progression.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-foreground">
+                          Adaptive Difficulty Progression
+                        </p>
+                        {selectedDetail.progression.map((step) => (
+                          <div
+                            key={step.questionNumber}
+                            className="flex items-center justify-between text-xs p-2.5 rounded-xl border border-border/40 bg-muted/20"
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold">
+                                Q{step.questionNumber}
+                              </span>
+                              <span className="text-muted-foreground">
+                                {step.topic}
+                              </span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-background border border-border">
+                                {step.difficulty} → {step.nextDifficulty}
+                              </span>
+                              {step.isSkipped && (
+                                <span className="text-[10px] text-muted-foreground">
+                                  (Skipped)
+                                </span>
+                              )}
+                              {step.isRepeated && (
+                                <span className="text-[10px] text-amber-600">
+                                  (Repeated)
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-bold text-foreground">
+                              {step.score}/100
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  <div className="space-y-2 pt-2 border-t border-border/40">
+                    <p className="text-xs font-bold text-foreground">
+                      🧑‍🏫 Mentor Feedback
+                    </p>
+                    {selectedDetail.mentorFeedback &&
+                    selectedDetail.mentorFeedback.length > 0 ? (
+                      selectedDetail.mentorFeedback.map((fb, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3.5 rounded-xl bg-blue-500/[0.05] border border-blue-500/25 text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-foreground">
+                              {fb.mentorName}
+                            </span>
+                            <span className="text-amber-500 font-semibold">
+                              {"★".repeat(fb.rating)}
+                              {"☆".repeat(5 - fb.rating)}
+                            </span>
+                          </div>
+                          <p className="text-foreground/90">{fb.comment}</p>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        No mentor feedback on this session yet.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <Button
+                      variant="outline"
+                      onClick={() => setSelectedDetail(null)}
+                      className="rounded-full text-xs"
+                    >
+                      Close
+                    </Button>
+                  </div>
+                </>
+              )
+            )}
           </Card>
         </div>
       )}

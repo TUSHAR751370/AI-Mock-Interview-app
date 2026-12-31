@@ -1,5 +1,6 @@
 const Groq = require("groq-sdk");
 const pdfjslib = require("pdfjs-dist/legacy/build/pdf.js");
+const User = require("../models/user.js");
 
 const groq = new Groq({
   apiKey: process.env.GROQ_API_KEY || process.env.GROK_API_KEY,
@@ -246,6 +247,21 @@ Rules:
           },
         ];
       }
+    }
+
+    if (req.userId) {
+      await User.findByIdAndUpdate(req.userId, {
+        latestResumeAnalysis: {
+          summary: analysis.summary || "",
+          experienceLevel: analysis.experienceLevel || "Mid",
+          skillsDetected: analysis.skillsDetected || [],
+          strengths: analysis.strengths || [],
+          recommendedDomains: analysis.recommendedDomains || [],
+          analyzedAt: new Date(),
+        },
+      }).catch((saveErr) =>
+        console.warn("Could not persist resume analysis:", saveErr.message)
+      );
     }
 
     res.json({ analysis });
